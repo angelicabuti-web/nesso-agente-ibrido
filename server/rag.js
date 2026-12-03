@@ -1,8 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { chromaUrl, collectionName } from './config.js';
+import { AppError } from './errors.js';
 
 const manualPath = fileURLToPath(new URL('../knowledge/manuale_nesso.txt', import.meta.url));
-const collectionName = 'nesso_manual_v1';
 const embeddingModel = 'gemini-embedding-001';
 const embeddingSize = 768;
 
@@ -16,16 +17,16 @@ export function splitManual(text) {
 }
 
 async function getCollection(create = false) {
-  // Il client JavaScript comunica con il server Chroma locale sulla porta 8000.
   const { ChromaClient } = await import('chromadb');
-  const client = new ChromaClient({ host: 'localhost', port: 8000, ssl: false });
+  const client = new ChromaClient({ host: chromaUrl.hostname, port: Number(chromaUrl.port || (chromaUrl.protocol === 'https:' ? 443 : 80)), ssl: chromaUrl.protocol === 'https:' });
   try {
     await client.heartbeat();
     return create
       ? await client.getOrCreateCollection({ name: collectionName, embeddingFunction: null })
       : await client.getCollection({ name: collectionName, embeddingFunction: null });
   } catch (error) {
-    throw new Error(`ChromaDB non è pronto sulla porta 8000 o il manuale non è indicizzato: ${error.message}`);
+    console.error(`Nesso RAG: ChromaDB non disponibile (${error.message})`);
+    throw new AppError('CHROMA_UNAVAILABLE', 'Il manuale non è disponibile. Avvia ChromaDB e verifica che sia stato indicizzato.', 503);
   }
 }
 

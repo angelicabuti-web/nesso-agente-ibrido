@@ -6,9 +6,11 @@
   "scripts": {
     "dev": "vite",
     "server": "node server/index.js",
+    "dev:all": "node scripts/dev_all.js",
     "index:knowledge": "node scripts/index_manual.js",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "node --test tests/*.test.js"
   },
   "dependencies": {
     "chromadb": "3.5.0",

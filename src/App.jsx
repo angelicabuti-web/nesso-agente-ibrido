@@ -1,31 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
 import Diary from './Diary.jsx';
 import Learn from './Learn.jsx';
+import ChatPage from './ChatPage.jsx';
+import HelpDialog from './HelpDialog.jsx';
+import useDiaryStorage from './useDiaryStorage.js';
+import { readChatStream } from './chatStream.js';
 
-const diaryStorageKey = 'nesso-diary-v1';
+const teamStorageKey = 'nesso-team-chat-v1';
 
-function readDiaryRecords() {
+function readTeamMessages() {
   try {
-    const saved = JSON.parse(window.localStorage.getItem(diaryStorageKey) || '{}');
-    if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return {};
-    return Object.fromEntries(Object.entries(saved).filter(([day, entry]) =>
-      /^\d{4}-\d{2}-\d{2}$/.test(day) && entry && typeof entry === 'object' && !Array.isArray(entry)
-    ).map(([day, entry]) => [day, {
-      emotions: Array.isArray(entry.emotions) ? entry.emotions.filter((value) => typeof value === 'string').slice(0, 20) : [],
-      mood: Number.isInteger(entry.mood) && entry.mood >= 1 && entry.mood <= 5 ? entry.mood : null,
-      stress: Number.isInteger(entry.stress) && entry.stress >= 1 && entry.stress <= 5 ? entry.stress : null,
-      anxiety: Number.isInteger(entry.anxiety) && entry.anxiety >= 1 && entry.anxiety <= 5 ? entry.anxiety : null,
-      note: typeof entry.note === 'string' ? entry.note.slice(0, 2000) : '',
-    }]));
-  } catch {
-    return {};
-  }
-}
-
-function plainReply(value) {
-  return value.replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/(^|\s)\*([^*\n]+)\*(?=\s|$)/gm, '$1$2')
-    .replace(/^\s*\*\s+/gm, '• ');
+    const value = JSON.parse(window.sessionStorage.getItem(teamStorageKey) || '[]');
+    return Array.isArray(value) ? value.filter((message) => message && (message.role === 'user' || message.role === 'assistant') && typeof message.content === 'string').slice(-20).map((message) => ({ ...message, id: message.id || crypto.randomUUID() })) : [];
+  } catch { return []; }
 }
 
 const choices = [
@@ -58,24 +45,23 @@ function App() {
   const [showHelp, setShowHelp] = useState(false);
   const [draft, setDraft] = useState('');
   const [chatMessages, setChatMessages] = useState([]);
-  const [teamMessages, setTeamMessages] = useState([]);
+  const [teamMessages, setTeamMessages] = useState(readTeamMessages);
   const [chatPending, setChatPending] = useState(false);
+  const [pendingMode, setPendingMode] = useState(null);
   const [chatError, setChatError] = useState('');
-  const [diaryRecords, setDiaryRecords] = useState(readDiaryRecords);
-  const [diarySavedLocally, setDiarySavedLocally] = useState(true);
+  const [errorMode, setErrorMode] = useState(null);
+  const [partialReply, setPartialReply] = useState('');
+  const [chatPhase, setChatPhase] = useState('');
+  const { records: diaryRecords, setRecords: setDiaryRecords, savedLocally: diarySavedLocally } = useDiaryStorage();
   const helpCloseRef = useRef(null);
   const previousFocusRef = useRef(null);
   const isTeam = activePage === 'team';
   const displayedMessages = isTeam ? teamMessages : chatMessages;
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(diaryStorageKey, JSON.stringify(diaryRecords));
-      setDiarySavedLocally(true);
-    } catch {
-      setDiarySavedLocally(false);
-    }
-  }, [diaryRecords]);
+    try { window.sessionStorage.setItem(teamStorageKey, JSON.stringify(teamMessages.slice(-20))); }
+    catch { /* La chat resta disponibile nella scheda anche se lo storage è pieno. */ }
+  }, [teamMessages]);
 
   useEffect(() => {
     if (!showHelp) return undefined;
@@ -105,28 +91,35 @@ function App() {
 
   async function askNesso(messages, mode = isTeam ? 'team' : 'personal') {
     setChatError('');
+    setErrorMode(null);
     setChatPending(true);
+    setPendingMode(mode);
+    setPartialReply('');
+    setChatPhase('');
     try {
-      const response = await fetch('/api/chat', {
+      const response = await fetch('/api/chat/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ mode, messages: messages.slice(-20).map(({ role, content }) => ({ role, content })) }),
       });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok || typeof result.reply !== 'string') throw new Error(result.error || 'Risposta non disponibile. Controlla che il server della chat sia avviato.');
+      const result = await readChatStream(response, { onDelta: (text) => setPartialReply((previous) => previous + text), onPhase: setChatPhase });
       const appendReply = (items) => [...items, {
-        role: 'assistant', content: result.reply,
+        id: crypto.randomUUID(), role: 'assistant', content: result.reply,
         sources: Array.isArray(result.sources) ? result.sources : [],
         charts: Array.isArray(result.charts) ? result.charts : [],
       }];
       if (mode === 'team') setTeamMessages(appendReply);
       else setChatMessages(appendReply);
     } catch (error) {
+      setErrorMode(mode);
       setChatError(error.message === 'Failed to fetch'
         ? 'Il server della chat non risponde. Controlla che sia avviato e riprova.'
         : error.message);
     } finally {
+      setPartialReply('');
+      setChatPhase('');
       setChatPending(false);
+      setPendingMode(null);
     }
   }
 
@@ -134,7 +127,7 @@ function App() {
     event.preventDefault();
     const message = draft.trim();
     if (!message || chatPending) return;
-    const next = [...displayedMessages, { role: 'user', content: message }];
+    const next = [...displayedMessages, { id: crypto.randomUUID(), role: 'user', content: message }];
     if (isTeam) setTeamMessages(next);
     else setChatMessages(next);
     setDraft('');
@@ -153,67 +146,13 @@ function App() {
 
       <main className="main-content">
         {(activePage === 'talk' || isTeam) ? (
-          <section className={`chat-page ${isTeam ? 'team-page' : ''}`} aria-labelledby="chat-title">
-            <button className="back-button" onClick={() => setActivePage(null)}>← Torna alla home</button>
-            {isTeam && <p className="eyebrow team-eyebrow">Area team · demo aziendale</p>}
-            <h1 id="chat-title">{isTeam ? 'Chiedi a Nesso.' : 'Raccontami che succede.'}</h1>
-            {isTeam && <div className="team-intro">
-              <p>Consulta le procedure e analizza i ticket sintetici del prototipo. Nesso sceglie il manuale o i dati e mostra le fonti e i grafici usati per rispondere.</p>
-              <button type="button" onClick={() => setDraft('Quali dati del diario restano nel browser?')}>Prova: privacy del diario ↗</button>
-              <button type="button" onClick={() => setDraft('Quali aree del prodotto generano più ticket?')}>Prova: ticket per area ↗</button>
-            </div>}
-            {displayedMessages.length > 0 && (
-              <div className="chat-messages" aria-live="polite">
-                {displayedMessages.map((message, index) => (
-                  <div className={`chat-bubble ${message.role === 'user' ? 'my-message' : 'assistant-message'}`} key={index}>
-                    <span className="chat-speaker">{message.role === 'user' ? 'Tu' : 'Nesso · IA'}</span>
-                    <p>{isTeam && message.role === 'assistant' ? plainReply(message.content) : message.content}</p>
-                    {isTeam && message.charts?.map((chart, chartIndex) => (
-                      <figure className="team-chart" key={chartIndex}>
-                        <img src={chart.image} alt={`Grafico: ${chart.title}. ${chart.summary.points.map((point) => `${point.label}: ${point.value}`).join('; ')}`} />
-                        <figcaption>{chart.title} · {chart.summary.period.from}–{chart.summary.period.to} · {chart.summary.valid_rows} ticket validi · dati sintetici</figcaption>
-                        <details><summary>Come sono stati puliti i dati?</summary><p>{chart.summary.note} Duplicati eliminati: {chart.summary.cleaning.duplicati_eliminati}; date non valide: {chart.summary.cleaning.date_non_valide}; tempi di prima risposta mancanti o anomali: {chart.summary.cleaning.prima_risposta_mancante}.</p></details>
-                      </figure>
-                    ))}
-                    {isTeam && message.sources?.length > 0 && <details className="chat-sources">
-                      <summary>Sezioni consultate ({message.sources.length})</summary>
-                      <ul>{message.sources.map((source) => <li key={source.id}>
-                        <strong>{source.id} · {source.title}</strong>
-                        <p>{source.text}</p>
-                      </li>)}</ul>
-                    </details>}
-                  </div>
-                ))}
-                {chatPending && <p className="chat-typing" role="status">Nesso sta scrivendo…</p>}
-              </div>
-            )}
-            <form className="chat-composer" onSubmit={sendDraft}>
-              <label className="sr-only" htmlFor="chat-input">Scrivi il tuo messaggio</label>
-              <textarea
-                id="chat-input"
-                value={draft}
-                onChange={(event) => setDraft(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter' && !event.shiftKey) {
-                    event.preventDefault();
-                    event.currentTarget.form.requestSubmit();
-                  }
-                }}
-                placeholder={isTeam ? 'Chiedi del manuale o dei ticket...' : 'Scrivi qui...'}
-                rows="1"
-                maxLength="4000"
-              />
-              <button type="submit" disabled={!draft.trim() || chatPending} aria-label="Invia messaggio">↑</button>
-            </form>
-            {chatError && (
-              <div className="chat-error" role="alert">
-                <span>{chatError}</span>
-                <button type="button" disabled={chatPending} onClick={() => askNesso(displayedMessages, isTeam ? 'team' : 'personal')}>Riprova</button>
-              </div>
-            )}
-            <button type="button" className="chat-human-link" onClick={() => setShowHelp(true)}>Ho bisogno di aiuto da una persona ↗</button>
-            <p className="chat-notice"><strong>Demo universitaria · usa solo esempi inventati.</strong> Il testo viene inviato a Google Gemini; nel piano gratuito può essere usato per migliorare i suoi prodotti. La cronologia visibile si azzera ricaricando la pagina. Nesso è un’IA e non offre terapia né assistenza di emergenza.</p>
-          </section>
+          <ChatPage isTeam={isTeam} messages={displayedMessages} pending={chatPending}
+            partialReply={pendingMode === (isTeam ? 'team' : 'personal') ? partialReply : ''}
+            phase={pendingMode === (isTeam ? 'team' : 'personal') ? chatPhase : ''}
+            error={errorMode === (isTeam ? 'team' : 'personal') ? chatError : ''}
+            draft={draft} setDraft={setDraft} onSend={sendDraft}
+            onRetry={() => askNesso(displayedMessages, isTeam ? 'team' : 'personal')}
+            onBack={() => setActivePage(null)} onHelp={() => setShowHelp(true)} />
         ) : activePage === 'journal' ? (
           <Diary onBack={() => setActivePage(null)} onTalk={() => setActivePage('talk')} records={diaryRecords} setRecords={setDiaryRecords} savedLocally={diarySavedLocally} />
         ) : activePage === 'learn' ? (
@@ -258,38 +197,7 @@ function App() {
         <button type="button" onClick={() => setShowHelp(true)}>Ho bisogno di aiuto da una persona ↗</button>
       </footer>
 
-      {showHelp && (
-        <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setShowHelp(false); }}>
-          <section className="help-dialog" role="dialog" aria-modal="true" aria-labelledby="help-title">
-            <button type="button" className="close-button" ref={helpCloseRef} aria-label="Chiudi supporto umano" onClick={() => setShowHelp(false)}>×</button>
-            <p className="eyebrow">Supporto umano</p>
-            <h2 id="help-title">Se hai bisogno di una persona.</h2>
-            <p className="help-intro">Nesso può aiutarti a mettere in parole ciò che senti, ma è un’IA: nessun professionista segue questa chat e non può intervenire in un’emergenza.</p>
-
-            <div className="help-option">
-              <h3>Vorrei parlarne con qualcuno</h3>
-              <p>Puoi contattare una persona di cui ti fidi. Se cerchi ascolto telefonico in Italia, i volontari di <strong>Telefono Amico Italia</strong> rispondono al numero nazionale <strong>02 2327 2327</strong>. Non è un servizio di emergenza né una terapia; la chiamata ha il costo previsto dal tuo operatore per un numero fisso.</p>
-              <a className="help-call" href="tel:+390223272327">Chiama Telefono Amico ↗</a>
-              <a className="help-source" href="https://www.telefonoamico.it/cosa-facciamo/come-contattarci/" target="_blank" rel="noopener noreferrer">Fonte: Telefono Amico Italia ↗</a>
-              <p className="help-followup">Per un confronto professionale, puoi rivolgerti al medico di base o al Centro di Salute Mentale della tua ASL.</p>
-              <a className="help-source" href="https://www.salute.gov.it/new/it/tema/salute-mentale/la-rete-dei-servizi-la-salute-mentale/" target="_blank" rel="noopener noreferrer">Fonte: Ministero della Salute ↗</a>
-            </div>
-            <div className="help-option">
-              <h3>Sei in pericolo immediato?</h3>
-              <p>In Italia chiama il <strong>112</strong> per i servizi di emergenza. Vale in tutte le regioni italiane. Se possibile, avvisa anche una persona vicina.</p>
-              <a className="help-call" href="tel:112">Chiama il 112 ↗</a>
-              <a className="help-source" href="https://europa.eu/youreurope/citizens/travel/security-and-emergencies/emergency/index_en.htm" target="_blank" rel="noopener noreferrer">Fonte: Unione Europea ↗</a>
-            </div>
-            <div className="help-option">
-              <h3>Stai vivendo violenza o stalking?</h3>
-              <p>In Italia il <strong>1522</strong> è un servizio pubblico gratuito, attivo 24 ore su 24, che offre ascolto e orientamento alle vittime. Se c’è pericolo immediato, chiama il 112.</p>
-              <a className="help-call" href="tel:1522">Chiama il 1522 ↗</a>
-              <a className="help-source" href="https://www.pariopportunita.gov.it/it/numeri-utili/1522-numero-antiviolenza-e-antistalking/" target="_blank" rel="noopener noreferrer">Fonte: Dipartimento per le Pari Opportunità ↗</a>
-            </div>
-            <p className="help-location">I riferimenti sono per chi si trova in Italia. Se sei altrove, cerca i servizi del luogo in cui ti trovi.</p>
-          </section>
-        </div>
-      )}
+      {showHelp && <HelpDialog onClose={() => setShowHelp(false)} closeRef={helpCloseRef} />}
     </div>
   );
 }

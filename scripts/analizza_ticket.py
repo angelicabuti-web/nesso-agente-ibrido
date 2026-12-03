@@ -7,6 +7,7 @@ import base64
 import io
 import json
 import sys
+from functools import lru_cache
 from pathlib import Path
 
 import matplotlib
@@ -35,9 +36,11 @@ COLUMNS = {"area": "area_prodotto", "campus": "campus", "channel": "canale", "st
 AREAS = {value.casefold(): value for value in ["Chat IA", "Schede", "Diario", "Supporto umano", "Account"]}
 
 
-def clean_data():
+@lru_cache(maxsize=2)
+def clean_data(mtime_ns, size):
     original = pd.read_csv(CSV, dtype=str, keep_default_na=False)
-    records = original.drop_duplicates("ticket_id", keep="first").copy()
+    unique = original.drop_duplicates("ticket_id", keep="first")
+    records = unique.copy()
     for column in COLUMNS.values():
         records[column] = records[column].str.strip()
     records["area_prodotto"] = records["area_prodotto"].map(lambda value: AREAS.get(value.casefold(), value))
@@ -57,8 +60,8 @@ def clean_data():
         "righe_originali": len(original),
         "duplicati_eliminati": len(original) - len(records),
         "date_non_valide": int(records["date"].isna().sum()),
-        "prima_risposta_negativa_o_fuori_scala": int(pd.to_numeric(original.drop_duplicates("ticket_id")["prima_risposta_ore"], errors="coerce").pipe(lambda s: (s.lt(0) | s.gt(240))).sum()),
-        "risoluzione_negativa_o_fuori_scala": int(pd.to_numeric(original.drop_duplicates("ticket_id")["risoluzione_ore"], errors="coerce").pipe(lambda s: (s.lt(0) | s.gt(720))).sum()),
+        "prima_risposta_negativa_o_fuori_scala": int(pd.to_numeric(unique["prima_risposta_ore"], errors="coerce").pipe(lambda s: (s.lt(0) | s.gt(240))).sum()),
+        "risoluzione_negativa_o_fuori_scala": int(pd.to_numeric(unique["risoluzione_ore"], errors="coerce").pipe(lambda s: (s.lt(0) | s.gt(720))).sum()),
         "prima_risposta_mancante": int(records["prima_risposta_ore"].isna().sum()),
     }
     return records, quality
@@ -91,12 +94,11 @@ def make_chart(labels, values, metric, dimension, n):
     return "data:image/png;base64," + base64.b64encode(output.getvalue()).decode("ascii")
 
 
-def analyze(request):
-    metric = request.get("metric", "count")
-    dimension = request.get("dimension", "month")
+@lru_cache(maxsize=32)
+def analyze_cached(metric, dimension, mtime_ns, size):
     if metric not in METRICS or dimension not in DIMENSIONS:
         raise ValueError("Metrica o dimensione non supportata")
-    records, quality = clean_data()
+    records, quality = clean_data(mtime_ns, size)
     dated = records[records["date"].notna()].copy()
     start = dated["date"].min().date().isoformat()
     end = dated["date"].max().date().isoformat()
@@ -131,13 +133,29 @@ def analyze(request):
     }
 
 
+def analyze(request):
+    if not isinstance(request, dict):
+        raise ValueError("Richiesta non valida")
+    info = CSV.stat()
+    return analyze_cached(request.get("metric", "count"), request.get("dimension", "month"), info.st_mtime_ns, info.st_size)
+
+
 def main():
-    try:
-        request = json.loads(sys.stdin.read())
-        print(json.dumps(analyze(request), ensure_ascii=False))
-    except (ValueError, OSError, KeyError) as error:
-        print(json.dumps({"error": str(error)}, ensure_ascii=False))
-        sys.exit(1)
+    if "--serve" in sys.argv:
+        for line in sys.stdin:
+            request = None
+            try:
+                request = json.loads(line)
+                answer = {"id": request.get("id"), "result": analyze(request)}
+            except (ValueError, OSError, KeyError, TypeError) as error:
+                answer = {"id": request.get("id") if isinstance(request, dict) else None, "error": str(error)}
+            print(json.dumps(answer, ensure_ascii=False), flush=True)
+    else:
+        try:
+            print(json.dumps(analyze(json.loads(sys.stdin.read())), ensure_ascii=False))
+        except (ValueError, OSError, KeyError, TypeError) as error:
+            print(json.dumps({"error": str(error)}, ensure_ascii=False))
+            sys.exit(1)
 
 
 if __name__ == "__main__":

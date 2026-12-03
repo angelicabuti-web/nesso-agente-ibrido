@@ -21,7 +21,7 @@ test('consulta il manuale e rimanda a Gemini la risposta della funzione con id e
   };
   const result = await answerTeam([{ role: 'user', content: 'Dove resta il diario?' }], callModel, search);
   assert.equal(searched, 'privacy diario');
-  assert.equal(requests[0].toolConfig.functionCallingConfig.mode, 'ANY');
+  assert.equal(requests[0].toolConfig.functionCallingConfig.mode, 'AUTO');
   assert.equal(requests[1].contents.at(-2), modelContent);
   assert.deepEqual(requests[1].contents.at(-1).parts[0].functionResponse, {
     name: 'search_manual', id: 'call-1',
@@ -29,6 +29,47 @@ test('consulta il manuale e rimanda a Gemini la risposta della funzione con id e
   });
   assert.equal(result.reply, 'Il diario resta nel browser [DOC-03].');
   assert.equal(result.sources[0].id, 'DOC-03');
+});
+
+test('risponde a un saluto senza forzare l’uso degli strumenti', async () => {
+  const result = await answerTeam([{ role: 'user', content: 'Ciao' }],
+    async () => ({ candidates: [{ content: { parts: [{ text: 'Ciao! Come posso aiutarti?' }] } }] }),
+    async () => { throw new Error('manuale non richiesto'); });
+  assert.equal(result.reply, 'Ciao! Come posso aiutarti?');
+  assert.deepEqual(result.sources, []);
+});
+
+test('esegue strumenti indipendenti in parallelo e permette una seconda ricerca', async () => {
+  let step = 0;
+  const started = [];
+  let release;
+  const barrier = new Promise((resolve) => { release = resolve; });
+  const callModel = async () => {
+    step += 1;
+    if (step === 1) return { candidates: [{ content: { role: 'model', parts: [
+      { functionCall: { name: 'search_manual', args: { question: 'regole' } } },
+      { functionCall: { name: 'analyze_tickets', args: { metric: 'count', dimension: 'area' } } },
+    ] } }] };
+    if (step === 2) return { candidates: [{ content: { role: 'model', parts: [
+      { functionCall: { name: 'search_manual', args: { question: 'privacy' } } },
+    ] } }] };
+    return { candidates: [{ content: { parts: [{ text: 'Il manuale conferma [DOC-03].' }] } }] };
+  };
+  const search = async (question) => {
+    started.push(question);
+    if (question === 'regole') await barrier;
+    return [{ id: 'DOC-03', title: 'Privacy', text: 'Dati nel browser.' }];
+  };
+  const analyze = async () => {
+    assert.deepEqual(started, ['regole']); // Avviato prima della fine della ricerca.
+    release();
+    return { metric_label: 'Ticket', dimension_label: 'Area', points: [{ label: 'Chat', value: 3 }], chart: 'data:image/png;base64,AAA' };
+  };
+  const result = await answerTeam([{ role: 'user', content: 'Regole e dati?' }], callModel, search, analyze);
+  assert.equal(step, 3);
+  assert.deepEqual(started, ['regole', 'privacy']);
+  assert.equal(result.sources.length, 1);
+  assert.equal(result.charts.length, 1);
 });
 
 test('sceglie il modulo dati e restituisce grafico e risultati calcolati', async () => {

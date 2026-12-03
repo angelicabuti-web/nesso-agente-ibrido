@@ -104,3 +104,14 @@ h1, h2 { font-family: 'Manrope', sans-serif; }
 .close-button { position: absolute; top: 18px; right: 20px; border: 0; background: transparent; font-size: 28px; color: #18384c; }
 @media (max-width: 800px) { .main-content { padding-top: 48px; } .choices { grid-template-columns: 1fr; } .choice-card { min-height: 218px; } .card-heading { margin-bottom: 18px; } }
 @media (max-width: 520px) { .site-header, .site-footer, .main-content { width: min(100% - 32px, 1120px); } .site-header { padding: 22px 0; } .header-note { display: none; } .main-content { padding-top: 36px; padding-bottom: 48px; } .intro { margin-bottom: 32px; } .intro h1 { font-size: 38px; } .intro > p:last-child { font-size: 15px; } .choices { gap: 12px; } .choice-card { padding: 21px; min-height: 204px; } .choice-card h2 { font-size: 20px; } .site-footer { display: block; } .site-footer button { margin-top: 13px; } .page-preview, .chat-page { padding: 25px; } .back-button { margin-bottom: 72px; } .chat-page .back-button { margin-bottom: 76px; } .chat-bubble { max-width: 90%; } .help-dialog { padding: 28px 24px; } }
+.team-page .assistant-message a[href^="#source-"] {
+  color: #1f6fa6;
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+  font-weight: 700;
+}
+
+.chat-sources li:focus {
+  outline: 2px solid #1f6fa6;
+  outline-offset: 3px;
+}

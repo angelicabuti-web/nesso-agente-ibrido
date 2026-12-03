@@ -3,10 +3,11 @@ import http from 'node:http';
 import { answerTeam } from './team.js';
 import { searchManual } from './rag.js';
 import { analyzeTickets } from './data.js';
+import { port } from './config.js';
+import { generate, generateStream, visibleText } from './gemini.js';
+import { AppError, publicError } from './errors.js';
 
-const port = 8787;
 const apiKey = process.env.GEMINI_API_KEY;
-const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
 const configured = apiKey && apiKey !== 'incolla_qui_la_tua_chiave';
 
 const instructions = `Sei Nesso, un assistente IA per il benessere emotivo di persone adulte.
@@ -22,24 +23,22 @@ function send(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
+function sendEvent(res, type, body) {
+  if (!res.destroyed) res.write(`event: ${type}\ndata: ${JSON.stringify(body)}\n\n`);
+}
+
 async function readBody(req) {
   let body = '';
   for await (const chunk of req) {
     body += chunk;
     if (body.length > 32_000) {
-      const error = new Error('Payload troppo grande');
-      error.status = 413;
-      error.clientError = true;
-      throw error;
+      throw new AppError('PAYLOAD_TOO_LARGE', 'Payload troppo grande', 413);
     }
   }
   try {
     return JSON.parse(body);
   } catch {
-    const error = new Error('Richiesta non valida');
-    error.status = 400;
-    error.clientError = true;
-    throw error;
+    throw new AppError('INVALID_JSON', 'Richiesta non valida', 400);
   }
 }
 
@@ -50,33 +49,9 @@ function validMessages(value) {
     && value.at(-1).role === 'user';
 }
 
-async function callTeamModel(body) {
-  const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-    signal: AbortSignal.timeout(45000),
-    body: JSON.stringify({
-      ...body,
-      generationConfig: {
-        ...body.generationConfig,
-        ...(model.startsWith('gemini-3') ? { thinkingConfig: { thinkingLevel: 'low' } } : {}),
-      },
-    }),
-  });
-  if (response.status === 429) {
-    const error = new Error('È stato raggiunto il limite gratuito della demo. Riprova più tardi.');
-    error.status = 429;
-    throw error;
-  }
-  if (!response.ok) {
-    console.error(`Nesso team: Gemini HTTP ${response.status}`);
-    throw new Error('Il servizio IA non è disponibile al momento. Riprova tra poco.');
-  }
-  return response.json();
-}
-
 const server = http.createServer(async (req, res) => {
-  if (req.url !== '/api/chat') {
+  const stream = req.url === '/api/chat/stream';
+  if (req.url !== '/api/chat' && !stream) {
     send(res, 404, { error: 'Pagina non trovata.' });
     return;
   }
@@ -95,7 +70,7 @@ const server = http.createServer(async (req, res) => {
 
   try {
     const payload = await readBody(req);
-    if (!validMessages(payload.messages)) {
+    if (!payload || !validMessages(payload.messages)) {
       send(res, 400, { error: 'Messaggi non validi. Riprova con un testo più breve.' });
       return;
     }
@@ -103,40 +78,45 @@ const server = http.createServer(async (req, res) => {
       send(res, 400, { error: 'Modalità della chat non valida.' });
       return;
     }
+    if (stream) {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
+      sendEvent(res, 'phase', { text: 'Sto valutando la domanda…' });
+      if (payload.mode === 'team') {
+        const result = await answerTeam(payload.messages, generate, searchManual, analyzeTickets,
+          (text) => sendEvent(res, 'phase', { text }));
+        sendEvent(res, 'done', result);
+      } else {
+        const body = {
+          system_instruction: { parts: [{ text: instructions }] },
+          contents: payload.messages.map(({ role, content }) => ({ role: role === 'assistant' ? 'model' : 'user', parts: [{ text: content }] })),
+          generationConfig: { maxOutputTokens: 4096 },
+        };
+        const abort = new AbortController();
+        const timer = setTimeout(() => abort.abort(), 45000);
+        res.on('close', () => abort.abort());
+        try {
+          const reply = await generateStream(body, (text) => sendEvent(res, 'delta', { text }), abort.signal);
+          sendEvent(res, 'done', { reply });
+        } finally { clearTimeout(timer); }
+      }
+      res.end();
+      return;
+    }
     if (payload.mode === 'team') {
-      const result = await answerTeam(payload.messages, callTeamModel, searchManual, analyzeTickets);
+      const result = await answerTeam(payload.messages, generate, searchManual, analyzeTickets);
       send(res, 200, result);
       return;
     }
-    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-      signal: AbortSignal.timeout(45000),
-      body: JSON.stringify({
+    const data = await generate({
         system_instruction: { parts: [{ text: instructions }] },
         contents: payload.messages.map(({ role, content }) => ({
           role: role === 'assistant' ? 'model' : 'user',
           parts: [{ text: content }],
         })),
-        generationConfig: {
-          maxOutputTokens: 4096,
-          ...(model.startsWith('gemini-3') ? { thinkingConfig: { thinkingLevel: 'low' } } : {}),
-        },
-      }),
+        generationConfig: { maxOutputTokens: 4096 },
     });
-    if (response.status === 429) {
-      send(res, 429, { error: 'È stato raggiunto il limite gratuito della demo. Riprova più tardi.' });
-      return;
-    }
-    if (!response.ok) {
-      console.error(`Nesso: Gemini HTTP ${response.status}`);
-      send(res, 502, { error: 'Il servizio IA non è disponibile al momento. Riprova tra poco.' });
-      return;
-    }
-    const data = await response.json();
     const candidate = data.candidates?.[0];
-    const reply = candidate?.content?.parts?.filter((part) => !part.thought)
-      .map((part) => part.text || '').join('').trim();
+    const reply = visibleText(candidate);
     if (!reply) {
       const finishReason = candidate?.finishReason || 'UNKNOWN';
       console.error(`Nesso: risposta Gemini vuota (${finishReason})`);
@@ -145,38 +125,12 @@ const server = http.createServer(async (req, res) => {
     }
     send(res, 200, { reply });
   } catch (error) {
-    if (error.clientError) {
-      send(res, error.status, { error: error.message });
-      return;
-    }
-    if (error.status === 429) {
-      send(res, 429, { error: error.message });
-      return;
-    }
-    if (error.message?.includes('ChromaDB non è pronto')) {
-      send(res, 503, { error: 'Il manuale non è disponibile. Avvia ChromaDB e verifica che sia stato indicizzato.' });
-      return;
-    }
-    if (error.message?.includes('modulo dati')) {
-      send(res, 503, { error: error.message });
-      return;
-    }
     console.error(`Nesso: richiesta non completata (${error?.name || 'Error'})`);
-    send(res, 502, { error: payloadError(error) });
+    const { status, message } = publicError(error);
+    if (res.headersSent) { sendEvent(res, 'error', { error: message }); res.end(); }
+    else send(res, status, { error: message });
   }
 });
-
-function payloadError(error) {
-  const safeMessages = [
-    'Il modello non ha scelto uno strumento. Riprova.',
-    'La ricerca nel manuale non ha ricevuto una domanda valida. Riprova.',
-    'La risposta del team si è interrotta. Riprova.',
-    'Il servizio IA non è disponibile al momento. Riprova tra poco.',
-  ];
-  return safeMessages.includes(error.message)
-    ? error.message
-    : 'Non riesco a rispondere adesso. Riprova tra poco; se è urgente, apri Ho bisogno di aiuto da una persona.';
-}
 
 server.listen(port, '127.0.0.1', () => {
   console.log(`Nesso API pronta su http://127.0.0.1:${port}`);
