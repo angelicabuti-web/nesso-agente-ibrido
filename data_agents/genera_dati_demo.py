@@ -1,6 +1,6 @@
 """Genera ticket interamente sintetici per la demo Nesso, con anomalie deliberate.
 
-Uso: python scripts/genera_dati_demo.py
+Uso dalla radice del progetto: python -m data_agents.genera_dati_demo
 Nessun dato personale o clinico viene letto o prodotto.
 """
 

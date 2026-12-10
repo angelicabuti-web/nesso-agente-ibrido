@@ -2,13 +2,14 @@ import 'dotenv/config';
 import http from 'node:http';
 import { answerTeam } from './team.js';
 import { searchManual } from './rag.js';
-import { analyzeTickets } from './data.js';
+import { createDataAgent } from '../data_agents/client.js';
 import { port } from './config.js';
 import { generate, generateStream, visibleText } from './gemini.js';
 import { AppError, publicError } from './errors.js';
 
 const apiKey = process.env.GEMINI_API_KEY;
 const configured = apiKey && apiKey !== 'incolla_qui_la_tua_chiave';
+const { analyzeTickets } = createDataAgent();
 
 const instructions = `Sei Nesso, un assistente IA per il benessere emotivo di persone adulte.
 Questa è una dimostrazione educativa con storie e personaggi inventati. Non invitare l'utente a inserire dettagli personali reali.

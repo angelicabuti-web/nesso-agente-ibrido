@@ -6,7 +6,7 @@ Nesso è il prototipo di una piattaforma fittizia di benessere per studenti univ
 
 Scenario aziendale: il team che gestisce Nesso deve rispondere rapidamente a domande su procedure e servizi e analizzare l'andamento delle richieste di supporto senza utilizzare dati di persone reali. L'agente usa una sola chat per interrogare documenti testuali o dati strutturati in base alla domanda. Le altre sezioni mostrano il prodotto che il team gestisce.
 
-Il dataset è stato creato dal generatore riproducibile `scripts/genera_dati_demo.py` con solo la libreria standard Python. Per rigenerarlo: `python scripts/genera_dati_demo.py` dalla radice del progetto. Comprende date non valide o in formati diversi, valori mancanti, etichette incoerenti, tempi fuori scala e duplicati per verificare la pulizia dei dati. Il manuale descrive campi e regole di analisi. I campus e i ticket sono inventati: non inferire informazioni sulla salute mentale di nessuno da queste righe.
+Il dataset è stato creato dal [generatore riproducibile](data_agents/genera_dati_demo.py) con la libreria standard Python. Per rigenerarlo dalla radice del progetto: `python -m data_agents.genera_dati_demo`. Comprende date non valide o in formati diversi, valori mancanti, etichette incoerenti, tempi fuori scala e duplicati per verificare la pulizia dei dati. Il manuale descrive campi e regole di analisi. I campus e i ticket sono inventati: non inferire informazioni sulla salute mentale di nessuno da queste righe.
 
 ## Avvio su Windows, macOS e Linux
 
@@ -15,8 +15,8 @@ Richiede Node.js 18+, npm e Python 3.9+. Apri il terminale nella **radice del re
 1. Installa le dipendenze: `npm install`. Su PowerShell, se la policy locale blocca `npm`, usa `npm.cmd install`.
 2. Copia `.env.example` in `.env`, inserisci la tua chiave dopo `GEMINI_API_KEY=` e conserva il file solo sul tuo computer. `PORT`, `CHROMA_URL`, `CHROMA_COLLECTION` e `NESSO_PYTHON` sono configurabili. `.gitignore` esclude `.env`.
 3. Prepara Python:
-   - Windows PowerShell: `py -m venv .venv` poi `.\.venv\Scripts\python.exe -m pip install chromadb==1.5.9 -r requirements-data.txt`.
-   - macOS/Linux: `python3 -m venv .venv` poi `./.venv/bin/python -m pip install chromadb==1.5.9 -r requirements-data.txt`.
+   - Windows PowerShell: `py -m venv .venv` poi `.\.venv\Scripts\python.exe -m pip install chromadb==1.5.9 -r data_agents/requirements.txt`.
+   - macOS/Linux: `python3 -m venv .venv` poi `./.venv/bin/python -m pip install chromadb==1.5.9 -r data_agents/requirements.txt`.
 4. Avvia ChromaDB, API Node e Vite insieme con `npm run dev:all` (o `npm.cmd run dev:all` su PowerShell). Apri l'indirizzo mostrato da Vite. Ferma tutto con `Ctrl+C`.
 5. **Al primo avvio, mentre `dev:all` è attivo**, apri un secondo terminale nella radice e lancia `npm run index:knowledge`. Ripeti l'indicizzazione solo dopo una modifica del manuale o la cancellazione di `chroma_data/`.
 
@@ -26,13 +26,11 @@ Su Windows x64, la CLI Chroma del pacchetto npm può dare “Only ARM64 is suppo
 
 ```mermaid
 flowchart TD
-  A["React e Vite nel browser"] --> B["API Node.js"]
-  B --> C["Gemini con function calling"]
-  C --> D["RAG: embedding e ChromaDB"]
-  C --> E["Python e pandas: ticket CSV"]
-  E --> F["Grafico Matplotlib"]
-  D --> B
-  F --> B
+  A["React e Vite nel browser"] <--> B["API e orchestrazione in server/"]
+  B <--> C["Gemini con function calling"]
+  B <--> D["RAG: embedding e ChromaDB"]
+  B <--> E["Agente dati in data_agents/"]
+  E --> F["CSV sintetico in data/"]
 ```
 
 Il diagramma mostra il percorso delle domande nell'Area team. La conversazione personale usa la stessa API e una generazione progressiva; il diario è salvato soltanto nel browser.
@@ -45,21 +43,29 @@ Le immagini sono tratte dalla presentazione del prototipo: [risposta con fonti R
 
 ChromaDB conserva l'indice in `chroma_data/` (escluso da Git). L'indicizzazione richiede connessione, chiave Gemini e quota per `gemini-embedding-001`. In caso di porta diversa, usa `CHROMA_URL` nel file `.env`, per esempio `http://localhost:8001`; `dev:all` avvia ChromaDB sulla stessa porta. La raccolta si configura con `CHROMA_COLLECTION`.
 
-## Analisi Python del CSV e grafico
+## Agente dati: analisi del CSV e grafico
+
+Il codice dell'agente si trova in [`data_agents/`](data_agents/). L'Area team in `server/` registra lo strumento `analyze_tickets` e passa la richiesta all'agente; `src/` visualizza il risultato ricevuto. Il dataset dimostrativo resta in [`data/`](data/).
+
+| File in `data_agents/` | Responsabilità |
+| --- | --- |
+| [`tool.js`](data_agents/tool.js) | Definisce lo strumento e prepara i dati da restituire al modello e alla chat. |
+| [`client.js`](data_agents/client.js), [`worker.py`](data_agents/worker.py) | Gestiscono il processo Python e lo scambio di richieste e risultati JSON. |
+| [`analysis.py`](data_agents/analysis.py), [`charts.py`](data_agents/charts.py) | Puliscono e aggregano il CSV, riusano i risultati e generano il grafico. |
 
 La funzione `analyze_tickets` invia parametri controllati a un processo Python persistente: pandas legge il CSV, rimuove i 20 duplicati, interpreta date ISO e italiane, normalizza alcune etichette ed esclude date impossibili e tempi negativi/fuori scala secondo `[DOC-08]`. I dati puliti e i risultati sono riusati in memoria finché il CSV non cambia. Matplotlib produce un grafico PNG, visualizzato sotto la risposta con periodo, metrica, righe valide e dettagli sulla pulizia. Il codice del modello non viene eseguito come Python o SQL. Il grafico non usa alcun dato del diario personale.
 
 Prova nell'Area team: **«Quali aree del prodotto generano più ticket?»** e **«Qual è il tempo medio di prima risposta per mese?»**. Per una domanda mista, prova **«Qual è la regola per le risposte entro 48 ore e qual è il tempo medio di prima risposta per mese?»**. Il modello può chiamare sia RAG sia il modulo dati, citando le sezioni del manuale e mostrando il grafico. Per una verifica senza Gemini, dalla radice del progetto:
 
 ```powershell
-'{"metric":"count","dimension":"area"}' | .\.venv\Scripts\python.exe scripts\analizza_ticket.py
+'{"metric":"count","dimension":"area"}' | .\.venv\Scripts\python.exe -X utf8 -m data_agents.worker
 ```
 
 Questo comando stampa JSON e un'immagine codificata in base64: è normale che l'output sia lungo.
 
 Apri **Area team** dal pulsante in alto nella home. La cronologia del team è separata dalla conversazione personale e resta nella stessa scheda dopo un ricaricamento grazie a `sessionStorage`. Gemini sceglie `search_manual`, `analyze_tickets` o entrambe, può ripetere una ricerca fino a tre cicli e le chiamate indipendenti partono in parallelo. Le citazioni `[DOC-XX]` sono cliccabili e aprono la sezione consultata; il grafico contiene risultati calcolati. Per il manuale: “Quali dati del diario restano nel browser?”.
 
-Su macOS/Linux, per la verifica diretta del CSV usa `echo '{"metric":"count","dimension":"area"}' | ./.venv/bin/python scripts/analizza_ticket.py`. Per verificare le funzioni e gli errori senza usare la Gemini API: `npm test`.
+Su macOS/Linux, per la verifica diretta del CSV usa `echo '{"metric":"count","dimension":"area"}' | ./.venv/bin/python -X utf8 -m data_agents.worker`. Per verificare le funzioni e gli errori senza Gemini: `npm test`. Dopo aver preparato `.venv`, esegui `npm run test:data` per provare il collegamento Node → Python con il CSV reale della demo, sempre senza chiave API.
 
 L'indicizzazione richiede la chiave Gemini in `.env`, una connessione e una quota disponibile per `gemini-embedding-001`. Se l'account non dispone della quota, lo script mostra l'errore e potremo adattare il metodo di embedding. Documentazione: [ChromaDB locale](https://docs.trychroma.com/docs/cli/run), [client JavaScript](https://docs.trychroma.com/reference/typescript/client), [Gemini embedding](https://ai.google.dev/api/embeddings).
 
