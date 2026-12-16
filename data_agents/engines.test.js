@@ -5,8 +5,8 @@ import { promisify } from 'node:util';
 import test from 'node:test';
 import { pythonCommand } from './client.js';
 
-test('pandas e DuckDB danno gli stessi risultati sul CSV della demo', async () => {
+test('pandas e DuckDB danno gli stessi risultati e la cache DuckDB funziona', async () => {
   const root = fileURLToPath(new URL('../', import.meta.url));
-  const { stderr } = await promisify(execFile)(pythonCommand(), ['-X', 'utf8', '-m', 'unittest', 'data_agents.test_engines'], { cwd: root });
+  const { stderr } = await promisify(execFile)(pythonCommand(), ['-X', 'utf8', '-m', 'unittest', 'data_agents.test_engines', 'data_agents.test_cache'], { cwd: root });
   assert.match(stderr, /OK/);
 });
